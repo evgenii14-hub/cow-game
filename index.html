@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+    body { margin: 0; background: #111; color: white; font-family: sans-serif; overflow: hidden; touch-action: none; }
+    #game-container { position: relative; width: 100vw; height: 100vh; display: flex; flex-direction: column; }
+    
+    /* Дорога */
+    .road { position: absolute; top: 40%; left: 0; width: 100%; height: 30%; background: #333; border-top: 5px dashed #ffcc00; border-bottom: 5px dashed #ffcc00; overflow: hidden; }
+    
+    /* Машины */
+    .car { position: absolute; top: 50%; transform: translateY(-50%); font-size: 40px; transition: left 0.5s linear; }
+    
+    /* Корова */
+    #cow { position: absolute; left: 20%; bottom: 25%; font-size: 60px; transition: bottom 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275); z-index: 10; }
+    
+    /* Барьер */
+    #barrier { position: absolute; left: 60%; top: 45%; font-size: 50px; display: none; z-index: 5; transition: opacity 0.3s; }
+    
+    /* UI */
+    .ui-panel { position: absolute; top: 20px; width: 100%; text-align: center; z-index: 20; }
+    .balance { font-size: 24px; font-weight: bold; color: #4ade80; text-shadow: 0 0 10px #4ade80; }
+    .multiplier { font-size: 36px; font-weight: bold; color: #ffcc00; margin-top: 10px; text-shadow: 0 0 15px #ffcc00; }
+    
+    .controls { position: absolute; bottom: 40px; width: 100%; display: flex; justify-content: center; gap: 20px; z-index: 20; padding: 0 20px; box-sizing: border-box; }
+    button { flex: 1; padding: 20px; border: none; border-radius: 15px; font-size: 18px; font-weight: bold; color: white; cursor: pointer; transition: transform 0.1s; text-transform: uppercase; }
+    button:active { transform: scale(0.95); }
+    #btn-jump { background: linear-gradient(135deg, #10b981, #059669); box-shadow: 0 5px 15px rgba(16, 185, 129, 0.4); }
+    #btn-cashout { background: linear-gradient(135deg, #f59e0b, #d97706); box-shadow: 0 5px 15px rgba(245, 158, 11, 0.4); }
+    button:disabled { opacity: 0.5; filter: grayscale(1); }
+    
+    /* Экран старта/смерти */
+    #overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 20px; box-sizing: border-box; }
+    .hidden { display: none !important; }
+    .title { font-size: 32px; color: #ff3c8e; margin-bottom: 10px; }
+    .bet-input { font-size: 24px; padding: 10px; text-align: center; border-radius: 10px; border: 2px solid #ff3c8e; background: #222; color: white; width: 150px; margin-bottom: 20px; }
+    .btn-start { background: #ff3c8e; padding: 15px 40px; border-radius: 30px; font-size: 20px; font-weight: bold; border: none; color: white; box-shadow: 0 0 20px #ff3c8e; }
+</style>
+</head>
+<body>
+
+<div id="game-container">
+    <div class="ui-panel">
+        <div class="balance">Баланс: <span id="balance-val">1000</span> ⭐</div>
+        <div class="multiplier" id="multiplier-val"></div>
+    </div>
+
+    <div class="road">
+        <!-- Машины будут здесь -->
+    </div>
+    
+    <div id="cow">🐄</div>
+    <div id="barrier">🚧</div>
+
+    <div class="controls hidden" id="controls">
+        <button id="btn-cashout" onclick="cashout()">Забрать <span id="win-amount">0</span></button>
+        <button id="btn-jump" onclick="jump()">Идти дальше</button>
+    </div>
+
+    <!-- Экран старта -->
+    <div id="overlay">
+        <div class="title" id="overlay-title">🐄 Корова на дороге</div>
+        <div id="overlay-text" style="margin-bottom: 20px;">Сделай ставку и прыгай!</div>
+        <input type="number" id="bet-input" class="bet-input" value="100" min="10">
+        <button class="btn-start" id="btn-start" onclick="startGame()">Играть</button>
+    </div>
+</div>
+
+<script>
+    const tg = window.Telegram.WebApp;
+    tg.expand();
+    const initData = tg.initData;
+    
+    let currentStep = 0;
+    let currentBet = 100;
+    let balance = 1000;
+    let isAnimating = false;
+
+    function updateBalanceUI() {
+        document.getElementById('balance-val').innerText = balance;
+    }
+
+    async function startGame() {
+        const bet = parseInt(document.getElementById('bet-input').value);
+        if (bet < 10) return alert("Минимальная ставка 10");
+        
+        document.getElementById('btn-start').disabled = true;
+        try {
+            let res = await fetch('/api/start', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({initData, bet})
+            });
+            let data = await res.json();
+            
+            if (!data.ok) throw new Error(data.error);
+
+            currentBet = bet;
+            currentStep = 0;
+            balance -= bet; // локально списываем
+            updateBalanceUI();
+            
+            document.getElementById('overlay').classList.add('hidden');
+            document.getElementById('controls').classList.remove('hidden');
+            document.getElementById('multiplier-val').innerText = "";
+            document.getElementById('cow').style.bottom = '25%';
+            document.getElementById('barrier').style.display = 'none';
+            document.getElementById('btn-cashout').disabled = true;
+            
+            spawnCar();
+
+        } catch(e) {
+            alert(e.message);
+            document.getElementById('btn-start').disabled = false;
+        }
+    }
+
+    async function jump() {
+        if (isAnimating) return;
+        isAnimating = true;
+        document.getElementById('btn-jump').disabled = true;
+        document.getElementById('btn-cashout').disabled = true;
+
+        try {
+            let res = await fetch('/api/jump', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({initData})
+            });
+            let data = await res.json();
+            
+            if (data.alive) {
+                currentStep = data.step;
+                document.getElementById('multiplier-val').innerText = "x" + data.multiplier;
+                document.getElementById('win-amount').innerText = data.win_amount + " ⭐";
+                document.getElementById('btn-cashout').disabled = false;
+                
+                let currentBottom = 25 + (currentStep * 4);
+                document.getElementById('cow').style.bottom = currentBottom + '%';
+                
+                if (currentStep > 0) {
+                    document.getElementById('barrier').style.display = 'block';
+                    setTimeout(() => document.getElementById('barrier').style.opacity = '1', 10);
+                }
+
+                reverseCar();
+
+                setTimeout(() => {
+                    spawnCar();
+                    isAnimating = false;
+                    document.getElementById('btn-jump').disabled = false;
+                }, 800);
+
+            } else {
+                document.getElementById('multiplier-val').innerText = "💀 КОНЕЦ";
+                document.getElementById('cow').innerText = "🥩";
+                crashCar();
+                
+                setTimeout(() => {
+                    showOverlay("Ты проиграл!", "Машина сбила корову. Попробуй еще раз.", true);
+                }, 1000);
+            }
+        } catch(e) {
+            console.error(e);
+            isAnimating = false;
+        }
+    }
+
+    async function cashout() {
+        try {
+            let res = await fetch('/api/cashout', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({initData})
+            });
+            let data = await res.json();
+            if (!data.ok) throw new Error(data.error);
+
+            balance += data.win_amount;
+            updateBalanceUI();
+            showOverlay("Выигрыш!", `Ты забрал ${data.win_amount} ⭐ на баланс!`, false);
+        } catch(e) {
+            alert(e.error);
+        }
+    }
+
+    function showOverlay(title, text, isFail) {
+        document.getElementById('controls').classList.add('hidden');
+        document.getElementById('overlay').classList.remove('hidden');
+        document.getElementById('overlay-title').innerText = title;
+        document.getElementById('overlay-text').innerText = text;
+        document.getElementById('btn-start').disabled = false;
+        if(isFail) {
+            document.getElementById('cow').innerText = "🐄";
+            document.getElementById('bet-input').value = currentBet; 
+        }
+    }
+
+    let currentCar = null;
+    function spawnCar() {
+        const road = document.querySelector('.road');
+        currentCar = document.createElement('div');
+        currentCar.className = 'car';
+        currentCar.innerText = Math.random() > 0.5 ? "🚗" : "🚙";
+        currentCar.style.left = '-50px';
+        road.appendChild(currentCar);
+        
+        setTimeout(() => {
+            currentCar.style.left = '100%';
+        }, 50);
+    }
+
+    function reverseCar() {
+        if(!currentCar) return;
+        currentCar.innerText = "↩️";
+        currentCar.style.left = '-50px';
+        setTimeout(() => {
+            if(currentCar && currentCar.parentNode) currentCar.parentNode.removeChild(currentCar);
+        }, 500);
+    }
+
+    function crashCar() {
+        if(!currentCar) return;
+        currentCar.style.left = '15%';
+    }
+</script>
+</body>
+</html>
